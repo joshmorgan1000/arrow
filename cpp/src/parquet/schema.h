@@ -132,6 +132,8 @@ class PARQUET_EXPORT Node {
 
   const std::shared_ptr<ColumnPath> path() const;
 
+  std::string ToString() const;
+
   virtual void ToParquet(void* element) const = 0;
 
   // Node::Visitor abstract class for walking schemas with the visitor pattern
@@ -380,6 +382,22 @@ class PARQUET_EXPORT ColumnDescriptor {
     const auto& la = logical_type();
     auto pt = physical_type();
     return la ? GetSortOrder(la, pt) : GetSortOrder(converted_type(), pt);
+  }
+
+  // Whether ColumnOrder-governed min/max values have a supported ordering.
+  bool can_use_min_max() const {
+    switch (column_order().get_order()) {
+      case ColumnOrder::TYPE_DEFINED_ORDER:
+        return sort_order() != SortOrder::UNKNOWN;
+      case ColumnOrder::UNDEFINED:
+        // If there is no defined column order, the obsolete min and max fields
+        // in the Statistics object are to be used, and they are always sorted
+        // by signed comparison, so this has to be the column type's sort order.
+        return sort_order() == SortOrder::SIGNED;
+      case ColumnOrder::UNKNOWN:
+        return false;
+    }
+    return false;
   }
 
   const std::string& name() const { return primitive_node_->name(); }

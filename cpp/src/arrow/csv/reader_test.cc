@@ -29,6 +29,7 @@
 #include <utility>
 #include <vector>
 
+#include "arrow/array/array_dict.h"
 #include "arrow/csv/options.h"
 #include "arrow/csv/test_common.h"
 #include "arrow/io/interfaces.h"
@@ -38,11 +39,96 @@
 #include "arrow/testing/future_util.h"
 #include "arrow/testing/gtest_util.h"
 #include "arrow/util/async_generator.h"
+#include "arrow/util/checked_cast.h"
 #include "arrow/util/future.h"
 #include "arrow/util/thread_pool.h"
 
 namespace arrow {
 namespace csv {
+
+TEST(ParseOptions, DelimiterLineEndings) {
+  for (char c : {'\r', '\n'}) {
+    auto options = ParseOptions::Defaults();
+    options.delimiter = c;
+    ASSERT_RAISES_WITH_MESSAGE(Invalid,
+                               "Invalid: ParseOptions: delimiter cannot be \\r or \\n",
+                               options.Validate());
+
+    options.delimiter = ',';
+    const std::string newline(1, c);
+    for (const auto& delimiter : {newline + "||", "|" + newline + "|", "||" + newline}) {
+      options.delimiter_string = delimiter;
+      ASSERT_RAISES_WITH_MESSAGE(
+          Invalid, "Invalid: ParseOptions: delimiter_string cannot contain \\r or \\n",
+          options.Validate());
+    }
+  }
+}
+
+TEST(ParseOptions, DelimiterEscaping) {
+  for (char escape_char : {'\\', '!'}) {
+    auto options = ParseOptions::Defaults();
+    options.escape_char = escape_char;
+    options.delimiter = escape_char;
+    ASSERT_OK(options.Validate());
+    options.escaping = true;
+    ASSERT_RAISES_WITH_MESSAGE(Invalid,
+                               "Invalid: ParseOptions: delimiter cannot be the escape "
+                               "character when escaping is enabled",
+                               options.Validate());
+
+    options.delimiter = ',';
+    const std::string escape(1, escape_char);
+    for (const auto& delimiter :
+         {escape, escape + "||", "|" + escape + "|", "||" + escape}) {
+      options.delimiter_string = delimiter;
+      options.escaping = true;
+      ASSERT_RAISES_WITH_MESSAGE(Invalid,
+                                 "Invalid: ParseOptions: delimiter_string cannot contain "
+                                 "the escape character when escaping is enabled",
+                                 options.Validate());
+      options.escaping = false;
+      ASSERT_OK(options.Validate());
+    }
+  }
+}
+
+TEST(ParseOptions, DelimiterQuoting) {
+  for (char quote_char : {'"', '\''}) {
+    auto options = ParseOptions::Defaults();
+    options.quote_char = quote_char;
+    options.delimiter = quote_char;
+    ASSERT_RAISES_WITH_MESSAGE(Invalid,
+                               "Invalid: ParseOptions: delimiter cannot contain the "
+                               "quote character when quoting is enabled",
+                               options.Validate());
+    options.quoting = false;
+    ASSERT_OK(options.Validate());
+
+    options.delimiter = ',';
+    const std::string quote(1, quote_char);
+    for (const auto& delimiter : {quote, quote + "||", "|" + quote + "|", "||" + quote}) {
+      options.delimiter_string = delimiter;
+      options.quoting = true;
+      ASSERT_RAISES_WITH_MESSAGE(Invalid,
+                                 "Invalid: ParseOptions: delimiter cannot contain the "
+                                 "quote character when quoting is enabled",
+                                 options.Validate());
+      options.quoting = false;
+      ASSERT_OK(options.Validate());
+    }
+  }
+}
+
+TEST(ParseOptions, DelimiterStringOverridesDelimiter) {
+  auto options = ParseOptions::Defaults();
+  options.delimiter_string = "||";
+  options.escaping = true;
+  for (char delimiter : {'\r', '\n', options.escape_char, options.quote_char}) {
+    options.delimiter = delimiter;
+    ASSERT_OK(options.Validate());
+  }
+}
 
 // Allows the streaming reader to be used in tests that expect a table reader
 class StreamingReaderAsTableReader : public TableReader {
@@ -529,6 +615,180 @@ TEST(CountRowsAsync, Errors) {
   ASSERT_FINISHES_AND_RAISES(
       Invalid, CountRowsAsync(io::default_io_context(), reader,
                               internal::GetCpuThreadPool(), read_options, parse_options));
+}
+
+TEST(ReaderTests, DefaultColumnTypePartialDefault) {
+  auto table_buffer = std::make_shared<Buffer>(
+      "id,name,value,date\n"
+      "0000101,apple,0003.1400,2024-01-15\n"
+      "00102,banana,001.6180,2024-02-20\n"
+      "0003,cherry,02.71800,2024-03-25\n");
+
+  auto input = std::make_shared<io::BufferReader>(table_buffer);
+  auto read_options = ReadOptions::Defaults();
+  auto parse_options = ParseOptions::Defaults();
+  auto convert_options = ConvertOptions::Defaults();
+  convert_options.column_types["id"] = int64();
+  convert_options.default_column_type = utf8();
+
+  ASSERT_OK_AND_ASSIGN(auto reader,
+                       TableReader::Make(io::default_io_context(), input, read_options,
+                                         parse_options, convert_options));
+  ASSERT_OK_AND_ASSIGN(auto table, reader->Read());
+
+  auto expected_schema = schema({field("id", int64()), field("name", utf8()),
+                                 field("value", utf8()), field("date", utf8())});
+  AssertSchemaEqual(expected_schema, table->schema());
+
+  auto expected_table = TableFromJSON(
+      expected_schema,
+      {R"([{"id":101, "name":"apple",  "value":"0003.1400", "date":"2024-01-15"},
+            {"id":102, "name":"banana", "value":"001.6180", "date":"2024-02-20"},
+            {"id":3,   "name":"cherry", "value":"02.71800", "date":"2024-03-25"}])"});
+  ASSERT_TRUE(table->Equals(*expected_table));
+}
+
+TEST(ReaderTests, DefaultColumnTypeForcesTypedColumns) {
+  auto table_buffer = std::make_shared<Buffer>(
+      "id,amount,code\n"
+      "0000404,000045.6700,001\n"
+      "0000505,000000.10,010\n");
+
+  auto input = std::make_shared<io::BufferReader>(table_buffer);
+  auto read_options = ReadOptions::Defaults();
+  auto parse_options = ParseOptions::Defaults();
+  auto convert_options = ConvertOptions::Defaults();
+  convert_options.default_column_type = utf8();
+
+  ASSERT_OK_AND_ASSIGN(auto reader,
+                       TableReader::Make(io::default_io_context(), input, read_options,
+                                         parse_options, convert_options));
+  ASSERT_OK_AND_ASSIGN(auto table, reader->Read());
+
+  auto expected_schema =
+      schema({field("id", utf8()), field("amount", utf8()), field("code", utf8())});
+  AssertSchemaEqual(expected_schema, table->schema());
+
+  auto expected_table = TableFromJSON(
+      expected_schema, {R"([{"id":"0000404", "amount":"000045.6700", "code":"001"},
+            {"id":"0000505", "amount":"000000.10", "code":"010"}])"});
+  ASSERT_TRUE(table->Equals(*expected_table));
+}
+
+TEST(ReaderTests, DefaultColumnTypeAllStringsNoHeader) {
+  // Input without header; autogenerate column names and default all to strings
+  auto table_buffer = std::make_shared<Buffer>("AB|000388907|000045.6700\n");
+
+  auto input = std::make_shared<io::BufferReader>(table_buffer);
+  auto read_options = ReadOptions::Defaults();
+  read_options.autogenerate_column_names = true;  // treat first row as data
+  auto parse_options = ParseOptions::Defaults();
+  parse_options.delimiter = '|';
+  auto convert_options = ConvertOptions::Defaults();
+  convert_options.default_column_type = utf8();
+
+  ASSERT_OK_AND_ASSIGN(auto reader,
+                       TableReader::Make(io::default_io_context(), input, read_options,
+                                         parse_options, convert_options));
+  ASSERT_OK_AND_ASSIGN(auto table, reader->Read());
+
+  auto expected_schema =
+      schema({field("f0", utf8()), field("f1", utf8()), field("f2", utf8())});
+  AssertSchemaEqual(expected_schema, table->schema());
+
+  auto expected_table = TableFromJSON(expected_schema, {R"([{
+        "f0":"AB",
+        "f1":"000388907",
+        "f2":"000045.6700"
+      }])"});
+  ASSERT_TRUE(table->Equals(*expected_table));
+}
+
+TEST(ReaderTests, MultiDelimiter) {
+  auto input =
+      std::make_shared<io::BufferReader>(std::make_shared<Buffer>("a||b||c\n1||2||3\n"));
+  auto read_options = ReadOptions::Defaults();
+  read_options.block_size = 8;
+  auto parse_options = ParseOptions::Defaults();
+  parse_options.delimiter_string = "||";
+  auto convert_options = ConvertOptions::Defaults();
+  convert_options.default_column_type = utf8();
+
+  ASSERT_OK_AND_ASSIGN(auto reader,
+                       TableReader::Make(io::default_io_context(), input, read_options,
+                                         parse_options, convert_options));
+  ASSERT_OK_AND_ASSIGN(auto table, reader->Read());
+
+  auto expected_schema =
+      schema({field("a", utf8()), field("b", utf8()), field("c", utf8())});
+  auto expected_table =
+      TableFromJSON(expected_schema, {R"([{"a":"1", "b":"2", "c":"3"}])"});
+  ASSERT_TRUE(table->Equals(*expected_table));
+}
+
+TEST(ReaderTests, ShortRows) {
+  auto input =
+      std::make_shared<io::BufferReader>(std::make_shared<Buffer>("a,b,c\n1,2\n3,,"));
+  auto read_options = ReadOptions::Defaults();
+  read_options.block_size = 8;
+  auto parse_options = ParseOptions::Defaults();
+  parse_options.pad_short_rows = true;
+  auto convert_options = ConvertOptions::Defaults();
+  convert_options.default_column_type = utf8();
+  convert_options.null_values.clear();
+  convert_options.strings_can_be_null = false;
+
+  ASSERT_OK_AND_ASSIGN(auto reader,
+                       TableReader::Make(io::default_io_context(), input, read_options,
+                                         parse_options, convert_options));
+  ASSERT_OK_AND_ASSIGN(auto table, reader->Read());
+
+  auto expected_schema =
+      schema({field("a", utf8()), field("b", utf8()), field("c", utf8())});
+  auto expected_table = TableFromJSON(expected_schema, {R"([{"a":"1", "b":"2", "c":null},
+            {"a":"3", "b":"",  "c":""}])"});
+  ASSERT_TRUE(table->Equals(*expected_table));
+}
+
+TEST(ReaderTests, IgnoreExtraColumns) {
+  auto input =
+      std::make_shared<io::BufferReader>(std::make_shared<Buffer>("a,b\n1,2,3\n4,5\n"));
+  auto parse_options = ParseOptions::Defaults();
+  parse_options.ignore_extra_columns = true;
+  auto convert_options = ConvertOptions::Defaults();
+  convert_options.default_column_type = int64();
+
+  ASSERT_OK_AND_ASSIGN(auto reader, TableReader::Make(io::default_io_context(), input,
+                                                      ReadOptions::Defaults(),
+                                                      parse_options, convert_options));
+  ASSERT_OK_AND_ASSIGN(auto table, reader->Read());
+
+  auto expected_schema = schema({field("a", int64()), field("b", int64())});
+  auto expected_table = TableFromJSON(expected_schema, {R"([
+    {"a":1, "b":2},
+    {"a":4, "b":5}
+  ])"});
+  ASSERT_TRUE(table->Equals(*expected_table));
+}
+
+TEST(ReaderTests, ShortRowsTypedConverters) {
+  auto input = std::make_shared<io::BufferReader>(std::make_shared<Buffer>("1,10\n2\n"));
+  auto read_options = ReadOptions::Defaults();
+  read_options.autogenerate_column_names = true;
+  auto parse_options = ParseOptions::Defaults();
+  parse_options.pad_short_rows = true;
+  auto convert_options = ConvertOptions::Defaults();
+  convert_options.column_types["f0"] = int64();
+  convert_options.column_types["f1"] = dictionary(int32(), utf8());
+  ASSERT_OK_AND_ASSIGN(auto reader,
+                       TableReader::Make(io::default_io_context(), input, read_options,
+                                         parse_options, convert_options));
+  ASSERT_OK_AND_ASSIGN(auto table, reader->Read());
+  ASSERT_TRUE(table->column(0)->chunk(0)->Equals(*ArrayFromJSON(int64(), "[1, 2]")));
+  const auto& dict_array =
+      internal::checked_cast<const DictionaryArray&>(*table->column(1)->chunk(0));
+  ASSERT_TRUE(dict_array.indices()->Equals(*ArrayFromJSON(int32(), "[0, null]")));
+  ASSERT_TRUE(dict_array.dictionary()->Equals(*ArrayFromJSON(utf8(), "[\"10\"]")));
 }
 
 }  // namespace csv

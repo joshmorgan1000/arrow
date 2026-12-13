@@ -1014,9 +1014,11 @@ cdef class RecordBatchReader(_Weakrefable):
         data : Arrow-compatible stream object
             Any object that implements the Arrow PyCapsule Protocol for
             streams.
-        schema : Schema, default None
+        schema : Schema or Arrow-compatible schema object, default None
             The schema to which the stream should be casted, if supported
-            by the stream object.
+            by the stream object. Any object that implements the Arrow
+            PyCapsule Protocol for schemas (i.e. has an ``__arrow_c_schema__``
+            method) is accepted.
 
         Returns
         -------
@@ -1191,6 +1193,36 @@ cdef class _RecordBatchFileReader(_Weakrefable):
         The number of record batches in the IPC file.
         """
         return self.reader.get().num_record_batches()
+
+    def count_rows(self):
+        """
+        The total number of rows in the IPC file.
+
+        This reads the metadata of each record batch in the file, without
+        deserializing the record batches themselves.
+
+        Returns
+        -------
+        count : int
+
+        Examples
+        --------
+        >>> import pyarrow as pa
+        >>> schema = pa.schema([('a', pa.int64())])
+        >>> sink = pa.BufferOutputStream()
+        >>> with pa.ipc.new_file(sink, schema) as writer:
+        ...     for i in range(3):
+        ...         writer.write_batch(pa.record_batch([[1, 2]], schema=schema))
+        >>> with pa.ipc.open_file(sink.getvalue()) as reader:
+        ...     reader.count_rows()
+        6
+        """
+        cdef int64_t nrows
+
+        with nogil:
+            nrows = GetResultValue(self.reader.get().CountRows())
+
+        return nrows
 
     def get_batch(self, int i):
         """

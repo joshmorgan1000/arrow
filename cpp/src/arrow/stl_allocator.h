@@ -19,6 +19,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <limits>
 #include <memory>
 #include <string>
 #include <utility>
@@ -29,6 +30,16 @@
 
 namespace arrow {
 namespace stl {
+
+class BadAlloc : public std::bad_alloc {
+ public:
+  explicit BadAlloc(Status st) noexcept : st_(std::move(st)) {}
+
+  const char* what() const noexcept override { return st_.message().c_str(); }
+
+ protected:
+  Status st_;
+};
 
 /// \brief A STL allocator delegating allocations to a Arrow MemoryPool
 template <class T>
@@ -50,7 +61,7 @@ class allocator {
   /// \brief Construct an allocator from the default MemoryPool
   allocator() noexcept : pool_(default_memory_pool()) {}
   /// \brief Construct an allocator from the given MemoryPool
-  explicit allocator(MemoryPool* pool) noexcept : pool_(pool) {}
+  allocator(MemoryPool* pool) noexcept : pool_(pool) {}  // NOLINT: runtime/explicit
 
   template <class U>
   allocator(const allocator<U>& rhs) noexcept : pool_(rhs.pool()) {}
@@ -62,9 +73,12 @@ class allocator {
   const_pointer address(const_reference r) const noexcept { return std::addressof(r); }
 
   pointer allocate(size_type n, const void* /*hint*/ = NULLPTR) {
+    if (n > size_max() || n > std::numeric_limits<int64_t>::max() / sizeof(T)) {
+      throw BadAlloc(Status::OutOfMemory("Memory allocation size too large"));
+    }
     uint8_t* data;
     Status s = pool_->Allocate(n * sizeof(T), &data);
-    if (!s.ok()) throw std::bad_alloc();
+    if (!s.ok()) throw BadAlloc(std::move(s));
     return reinterpret_cast<pointer>(data);
   }
 

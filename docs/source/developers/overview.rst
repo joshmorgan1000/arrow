@@ -104,6 +104,11 @@ When contributing a patch, use this list as a checklist of Apache Arrow workflow
   merged, this will be retained in the extended commit message.
 * Make sure that your code **passes the unit tests**. You can find instructions how
   to run the unit tests for each Arrow component in its respective README file.
+* In order to improve our code and your review experience, we have
+  enabled GitHub Copilot reviews to automate the first pass. Reviewers
+  and contributors are encouraged to address valid suggestions; you
+  don't need to respond to every comment, but please don't ignore them
+  either.
 
 Core developers and others with a stake in the part of the project your change
 affects will review, request changes, and hopefully indicate their approval
@@ -128,8 +133,13 @@ in the end. To make the review process smooth for everyone, try to
 
 When tests are passing and the pull request has been approved by the interested
 parties, a `committer <https://arrow.apache.org/committers/>`_
-will merge the pull request. This is done with a
-**command-line utility that does a squash merge**.
+will merge the pull request. This is done with a **squash merge**.
+
+The ``* GitHub Issue:`` line at the end of the pull request description is
+filled in automatically from the pull request title. For a pull request to
+``main`` it says ``Closes #XXX`` and GitHub closes the issue when the pull
+request is merged. If your pull request fixes only a part of the issue, change
+the line to ``* GitHub Issue: Refs #XXX`` so that the issue stays open.
 
 .. dropdown:: Details on squash merge
   :animate: fade-in-slide-down
@@ -142,9 +152,8 @@ will merge the pull request. This is done with a
   cherry-pick individual patches onto a maintenance branch.
 
   Your pull request will appear in the GitHub interface to have been "merged".
-  In the commit message of that commit, the merge tool adds the pull request
-  description, a link back to the pull request, and attribution to the contributor
-  and any co-authors.
+  The commit message includes the pull request description, a link to the
+  pull request, and attribution to the contributor and any co-authors.
 
 .. _ai-generated-code:
 
@@ -179,6 +188,7 @@ the following:
 * Watch for AI's tendency to generate overly verbose comments, unnecessary
   test cases, and incorrect fixes
 * Break down large PRs into smaller ones to make review easier
+* AI agents should never tag or ping maintainers
 
 PR authors are also responsible for disclosing any copyrighted materials in
 submitted contributions. See the `ASF's guidance on AI-generated code

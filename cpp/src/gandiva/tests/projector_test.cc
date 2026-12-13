@@ -419,11 +419,13 @@ TEST_F(TestProjector, TestExtendedMath) {
   auto field_radians = arrow::field("radians", arrow::float64());
   auto field_degrees = arrow::field("degrees", arrow::float64());
   auto field_udfdegrees = arrow::field("udfdegrees", arrow::float64());
+  auto field_ln = arrow::field("ln", arrow::float64());
 
   // Build expression
   auto cbrt_expr = TreeExprBuilder::MakeExpression("cbrt", {field0}, field_cbrt);
   auto exp_expr = TreeExprBuilder::MakeExpression("exp", {field0}, field_exp);
   auto log_expr = TreeExprBuilder::MakeExpression("log", {field0}, field_log);
+  auto ln_expr = TreeExprBuilder::MakeExpression("ln", {field0}, field_ln);
   auto log10_expr = TreeExprBuilder::MakeExpression("log10", {field0}, field_log10);
   auto logb_expr = TreeExprBuilder::MakeExpression("log", {field0, field1}, field_logb);
   auto power_expr =
@@ -447,10 +449,11 @@ TEST_F(TestProjector, TestExtendedMath) {
 
   std::shared_ptr<Projector> projector;
   auto status = Projector::Make(
-      schema, {cbrt_expr,  exp_expr,  log_expr,     log10_expr,   logb_expr,
-               power_expr, sin_expr,  cos_expr,     asin_expr,    acos_expr,
-               tan_expr,   atan_expr, sinh_expr,    cosh_expr,    tanh_expr,
-               atan2_expr, cot_expr,  radians_expr, degrees_expr, udfdegrees_expr},
+      schema,
+      {cbrt_expr,    exp_expr,     log_expr,       ln_expr,   log10_expr, logb_expr,
+       power_expr,   sin_expr,     cos_expr,       asin_expr, acos_expr,  tan_expr,
+       atan_expr,    sinh_expr,    cosh_expr,      tanh_expr, atan2_expr, cot_expr,
+       radians_expr, degrees_expr, udfdegrees_expr},
       TestConfiguration(), &projector);
   EXPECT_TRUE(status.ok());
 
@@ -484,10 +487,12 @@ TEST_F(TestProjector, TestExtendedMath) {
   std::vector<double> radians_vals;
   std::vector<double> degrees_vals;
   std::vector<double> udfdegrees_vals;
+  std::vector<double> ln_vals;
   for (int i = 0; i < num_records; i++) {
     cbrt_vals.push_back(static_cast<double>(cbrtl(input0[i])));
     exp_vals.push_back(static_cast<double>(expl(input0[i])));
     log_vals.push_back(static_cast<double>(logl(input0[i])));
+    ln_vals.push_back(static_cast<double>(logl(input0[i])));
     log10_vals.push_back(static_cast<double>(log10l(input0[i])));
     logb_vals.push_back(static_cast<double>(logl(input1[i]) / logl(input0[i])));
     power_vals.push_back(static_cast<double>(powl(input0[i], input1[i])));
@@ -529,6 +534,7 @@ TEST_F(TestProjector, TestExtendedMath) {
       MakeArrowArray<arrow::DoubleType, double>(degrees_vals, validity);
   auto expected_udfdegrees =
       MakeArrowArray<arrow::DoubleType, double>(udfdegrees_vals, validity);
+  auto expected_ln = MakeArrowArray<arrow::DoubleType, double>(ln_vals, validity);
   // prepare input record batch
   auto in_batch = arrow::RecordBatch::Make(schema, num_records, {array0, array1});
 
@@ -539,26 +545,28 @@ TEST_F(TestProjector, TestExtendedMath) {
 
   // Validate results
   double epsilon = 1E-13;
-  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_cbrt, outputs.at(0), epsilon);
-  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_exp, outputs.at(1), epsilon);
-  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_log, outputs.at(2), epsilon);
-  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_log10, outputs.at(3), epsilon);
-  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_logb, outputs.at(4), epsilon);
-  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_power, outputs.at(5), epsilon);
-  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_sin, outputs.at(6), epsilon);
-  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_cos, outputs.at(7), epsilon);
-  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_asin, outputs.at(8), epsilon);
-  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_acos, outputs.at(9), epsilon);
-  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_tan, outputs.at(10), epsilon);
-  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_atan, outputs.at(11), epsilon);
-  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_sinh, outputs.at(12), 1E-08);
-  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_cosh, outputs.at(13), 1E-08);
-  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_tanh, outputs.at(14), epsilon);
-  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_atan2, outputs.at(15), epsilon);
-  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_cot, outputs.at(16), epsilon);
-  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_radians, outputs.at(17), epsilon);
-  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_degrees, outputs.at(18), epsilon);
-  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_udfdegrees, outputs.at(19), epsilon);
+  int index = 0;
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_cbrt, outputs.at(index++), epsilon);
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_exp, outputs.at(index++), epsilon);
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_log, outputs.at(index++), epsilon);
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_ln, outputs.at(index++), epsilon);
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_log10, outputs.at(index++), epsilon);
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_logb, outputs.at(index++), epsilon);
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_power, outputs.at(index++), epsilon);
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_sin, outputs.at(index++), epsilon);
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_cos, outputs.at(index++), epsilon);
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_asin, outputs.at(index++), epsilon);
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_acos, outputs.at(index++), epsilon);
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_tan, outputs.at(index++), epsilon);
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_atan, outputs.at(index++), epsilon);
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_sinh, outputs.at(index++), 1E-08);
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_cosh, outputs.at(index++), 1E-08);
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_tanh, outputs.at(index++), epsilon);
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_atan2, outputs.at(index++), epsilon);
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_cot, outputs.at(index++), epsilon);
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_radians, outputs.at(index++), epsilon);
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_degrees, outputs.at(index++), epsilon);
+  EXPECT_ARROW_ARRAY_APPROX_EQUALS(expected_udfdegrees, outputs.at(index++), epsilon);
 }
 
 TEST_F(TestProjector, TestFloatLessThan) {
@@ -1268,6 +1276,96 @@ TEST_F(TestProjector, TestLevenshtein) {
   EXPECT_ARROW_ARRAY_EQUALS(exp_lev, outputs.at(0));
 }
 
+// Before this fix, per-row arena scratch space was released after each row only if the
+// expression contained a function that returned a string. levenshtein returns an int32
+// but takes (shorter_len + 1) * 2 ints of arena scratch per row, so on its own it holds
+// that memory until the end of the batch.
+TEST_F(TestProjector, TestLevenshteinArenaGrowth) {
+  constexpr int kNumRecords = 1 << 18;
+  constexpr int kStringLen = 16;
+  // About 35 MiB of scratch for the whole batch if it is not released row by row.
+  constexpr int64_t kScratchBytes =
+      static_cast<int64_t>(kNumRecords) * (kStringLen + 1) * 2 * sizeof(int);
+  // Outputs and one arena chunk need about 1 MiB when it is released, so this leaves a
+  // wide margin on both sides.
+  constexpr int64_t kMaxBatchBytes = kScratchBytes / 4;
+
+  auto f0 = field("f0", arrow::utf8());
+  auto f1 = field("f1", arrow::utf8());
+  auto schema = arrow::schema({f0, f1});
+  auto field_lev = field("levenshtein", arrow::int32());
+
+  std::string left(kStringLen, 'a');
+  std::string right = left;
+  right[0] = 'b';
+  std::vector<std::string> lefts(kNumRecords, left);
+  std::vector<std::string> rights(kNumRecords, right);
+  std::vector<bool> validity(kNumRecords, true);
+  std::vector<int32_t> expected_values(kNumRecords, 1);
+  auto in_batch = arrow::RecordBatch::Make(
+      schema, kNumRecords,
+      {MakeArrowArrayUtf8(lefts, validity), MakeArrowArrayUtf8(rights, validity)});
+  auto expected = MakeArrowArrayInt32(expected_values, validity);
+
+  auto expression = TreeExprBuilder::MakeExpression("levenshtein", {f0, f1}, field_lev);
+  std::shared_ptr<Projector> projector;
+  ASSERT_OK(Projector::Make(schema, {expression}, TestConfiguration(), &projector));
+
+  // The execution context's arena draws from the default pool, whichever pool is
+  // passed to Evaluate, and returns everything by the end of the call. Measure the
+  // bytes requested from the default pool during the call, not the live bytes.
+  auto* default_pool = arrow::default_memory_pool();
+  const int64_t before = default_pool->total_bytes_allocated();
+  arrow::ArrayVector outputs;
+  ASSERT_OK(projector->Evaluate(*in_batch, pool_, &outputs));
+  const int64_t allocated = default_pool->total_bytes_allocated() - before;
+
+  ASSERT_EQ(outputs.size(), 1);
+  EXPECT_ARROW_ARRAY_EQUALS(expected, outputs[0]);
+  EXPECT_LT(allocated, kMaxBatchBytes)
+      << "allocated " << allocated / (1 << 20) << " MiB while evaluating " << kNumRecords
+      << " rows; the arena is not released per row";
+}
+
+// upper() takes its result from the arena, but the expression returns an int32. The arena
+// must still be released after each row.
+TEST_F(TestProjector, TestNestedStringFunctionArenaGrowth) {
+  constexpr int kNumRecords = 1 << 18;
+  constexpr int kStringLen = 64;
+  // 16 MiB of upper() results for the whole batch if they are not released row by row.
+  constexpr int64_t kScratchBytes = static_cast<int64_t>(kNumRecords) * kStringLen;
+  // Outputs and one arena chunk need about 1 MiB when it is released.
+  constexpr int64_t kMaxBatchBytes = kScratchBytes / 4;
+
+  auto in_field = field("in", arrow::utf8());
+  auto schema = arrow::schema({in_field});
+  auto upper = TreeExprBuilder::MakeFunction(
+      "upper", {TreeExprBuilder::MakeField(in_field)}, arrow::utf8());
+  auto length = TreeExprBuilder::MakeFunction("length", {upper}, arrow::int32());
+  auto expr = TreeExprBuilder::MakeExpression(length, field("out", arrow::int32()));
+
+  std::shared_ptr<Projector> projector;
+  ASSERT_OK(Projector::Make(schema, {expr}, TestConfiguration(), &projector));
+
+  std::vector<std::string> values(kNumRecords, std::string(kStringLen, 'a'));
+  std::vector<bool> validity(kNumRecords, true);
+  auto in_batch = arrow::RecordBatch::Make(schema, kNumRecords,
+                                           {MakeArrowArrayUtf8(values, validity)});
+  auto expected =
+      MakeArrowArrayInt32(std::vector<int32_t>(kNumRecords, kStringLen), validity);
+
+  auto* default_pool = arrow::default_memory_pool();
+  const int64_t before = default_pool->total_bytes_allocated();
+  arrow::ArrayVector outputs;
+  ASSERT_OK(projector->Evaluate(*in_batch, pool_, &outputs));
+  const int64_t allocated = default_pool->total_bytes_allocated() - before;
+
+  EXPECT_ARROW_ARRAY_EQUALS(expected, outputs.at(0));
+  EXPECT_LT(allocated, kMaxBatchBytes)
+      << "allocated " << allocated / (1 << 20) << " MiB while evaluating " << kNumRecords
+      << " rows; the arena is not released per row";
+}
+
 TEST_F(TestProjector, TestQuote) {
   // schema for input fields
   auto field0 = field("f0", arrow::utf8());
@@ -1317,13 +1415,16 @@ TEST_F(TestProjector, TestChr) {
   auto status = Projector::Make(schema, {chr_expr}, TestConfiguration(), &projector);
   EXPECT_TRUE(status.ok()) << status.message();
 
-  // Create a row-batch with some sample data
+  // Create a row-batch with code points spanning 1- to 4-byte UTF-8 encodings.
+  // 65 -> "A", 237 -> "í" (U+00ED), 8364 -> "€" (U+20AC), 26085 -> "日" (U+65E5),
+  // 128512 -> "😀" (U+1F600).
   int num_records = 5;
   auto array0 =
-      MakeArrowArrayInt64({65, 84, 255, 340, -5}, {true, true, true, true, true});
-  // expected output
-  auto exp_chr =
-      MakeArrowArrayUtf8({"A", "T", "\xFF", "T", "\xFB"}, {true, true, true, true, true});
+      MakeArrowArrayInt64({65, 237, 8364, 26085, 128512}, {true, true, true, true, true});
+  // expected UTF-8 output
+  auto exp_chr = MakeArrowArrayUtf8(
+      {"A", "\xC3\xAD", "\xE2\x82\xAC", "\xE6\x97\xA5", "\xF0\x9F\x98\x80"},
+      {true, true, true, true, true});
 
   // prepare input record batch
   auto in_batch = arrow::RecordBatch::Make(schema, num_records, {array0});
@@ -1335,6 +1436,37 @@ TEST_F(TestProjector, TestChr) {
 
   // Validate results
   EXPECT_ARROW_ARRAY_EQUALS(exp_chr, outputs.at(0));
+}
+
+TEST_F(TestProjector, TestChrInvalidCodePoint) {
+  // schema for input fields
+  auto field0 = field("f0", int64());
+  auto schema = arrow::schema({field0});
+
+  // output fields
+  auto field_chr = field("chr", arrow::utf8());
+
+  // Build expression
+  auto chr_expr = TreeExprBuilder::MakeExpression("chr", {field0}, field_chr);
+
+  std::shared_ptr<Projector> projector;
+  auto status = Projector::Make(schema, {chr_expr}, TestConfiguration(), &projector);
+  EXPECT_TRUE(status.ok()) << status.message();
+
+  // A code point outside the valid Unicode range (here, a negative value) must
+  // fail evaluation rather than wrap around.
+  int num_records = 1;
+  auto array0 = MakeArrowArrayInt64({-5}, {true});
+  auto in_batch = arrow::RecordBatch::Make(schema, num_records, {array0});
+
+  // Evaluate expression
+  arrow::ArrayVector outputs;
+  status = projector->Evaluate(*in_batch, pool_, &outputs);
+  EXPECT_FALSE(status.ok());
+  EXPECT_NE(status.message().find("not a valid Unicode code point"), std::string::npos)
+      << status.message();
+  // The message should include the offending value for debuggability.
+  EXPECT_NE(status.message().find("-5"), std::string::npos) << status.message();
 }
 
 TEST_F(TestProjector, TestBase64) {
@@ -3024,6 +3156,47 @@ TEST_F(TestProjector, TestRegexpExtract) {
   EXPECT_ARROW_ARRAY_EQUALS(exp_extract, outputs.at(0));
 }
 
+TEST_F(TestProjector, TestRegexpExtractTwoArg) {
+  // schema for input fields
+  auto field0 = field("f0", arrow::utf8());
+  auto schema = arrow::schema({field0});
+
+  // output fields
+  auto field_extract = field("extract", arrow::utf8());
+
+  // The two-arg overload defaults to extracting the first capture group (index 1).
+  std::string pattern(R"((\w+) (\w+))");
+  auto literal = TreeExprBuilder::MakeStringLiteral(pattern);
+  auto node0 = TreeExprBuilder::MakeField(field0);
+
+  // Build expression with the two-arg overload: regexp_extract(string, pattern)
+  auto regexp_extract_func =
+      TreeExprBuilder::MakeFunction("regexp_extract", {node0, literal}, arrow::utf8());
+  auto extract_expr = TreeExprBuilder::MakeExpression(regexp_extract_func, field_extract);
+
+  std::shared_ptr<Projector> projector;
+  auto status = Projector::Make(schema, {extract_expr}, TestConfiguration(), &projector);
+  EXPECT_TRUE(status.ok()) << status.message();
+
+  // Create a row-batch with some sample data
+  int num_records = 3;
+  auto array0 = MakeArrowArrayUtf8({"John Doe", "Ringo Beast", "stringthatdonotmatch"},
+                                   {true, true, true});
+  // expected output: first capture group, empty string when the pattern does not match
+  auto exp_extract = MakeArrowArrayUtf8({"John", "Ringo", ""}, {true, true, true});
+
+  // prepare input record batch
+  auto in = arrow::RecordBatch::Make(schema, num_records, {array0});
+
+  // Evaluate expression
+  arrow::ArrayVector outputs;
+  status = projector->Evaluate(*in, pool_, &outputs);
+  EXPECT_TRUE(status.ok()) << status.message();
+
+  // Validate results
+  EXPECT_ARROW_ARRAY_EQUALS(exp_extract, outputs.at(0));
+}
+
 TEST_F(TestProjector, TestCastVarbinary) {
   auto field0 = field("f0", arrow::utf8());
   auto field1 = field("f1", arrow::int64());
@@ -3678,6 +3851,45 @@ TEST_F(TestProjector, TestExtendedCFunctionThatNeedsContext) {
   EXPECT_ARROW_ARRAY_EQUALS(out, outs.at(0));
 }
 
+// scratch_length takes arena scratch memory but returns an int32. The arena must still be
+// released after each row.
+TEST_F(TestProjector, TestExtendedCFunctionArenaGrowth) {
+  constexpr int kNumRecords = 1 << 18;
+  constexpr int kStringLen = 64;
+  // 16 MiB of scratch for the whole batch if it is not released row by row.
+  constexpr int64_t kScratchBytes = static_cast<int64_t>(kNumRecords) * kStringLen;
+  // Outputs and one arena chunk need about 1 MiB when it is released.
+  constexpr int64_t kMaxBatchBytes = kScratchBytes / 4;
+
+  auto in_field = field("in", arrow::utf8());
+  auto schema = arrow::schema({in_field});
+  auto out_field = field("out", arrow::int32());
+  auto expr = TreeExprBuilder::MakeExpression("scratch_length", {in_field}, out_field);
+
+  std::shared_ptr<Projector> projector;
+  auto external_registry = std::make_shared<FunctionRegistry>();
+  auto config = TestConfigWithArenaScratchFunction(std::move(external_registry));
+  ASSERT_OK(Projector::Make(schema, {expr}, config, &projector));
+
+  std::vector<std::string> values(kNumRecords, std::string(kStringLen, 'a'));
+  std::vector<bool> validity(kNumRecords, true);
+  auto in_batch = arrow::RecordBatch::Make(schema, kNumRecords,
+                                           {MakeArrowArrayUtf8(values, validity)});
+  auto expected =
+      MakeArrowArrayInt32(std::vector<int32_t>(kNumRecords, kStringLen), validity);
+
+  auto* default_pool = arrow::default_memory_pool();
+  const int64_t before = default_pool->total_bytes_allocated();
+  arrow::ArrayVector outputs;
+  ASSERT_OK(projector->Evaluate(*in_batch, pool_, &outputs));
+  const int64_t allocated = default_pool->total_bytes_allocated() - before;
+
+  EXPECT_ARROW_ARRAY_EQUALS(expected, outputs.at(0));
+  EXPECT_LT(allocated, kMaxBatchBytes)
+      << "allocated " << allocated / (1 << 20) << " MiB while evaluating " << kNumRecords
+      << " rows; the arena is not released per row";
+}
+
 TEST_F(TestProjector, TestRandomNoArgs) {
   // Test random() with no arguments - returns double in [0, 1)
   auto dummy_field = field("dummy", arrow::int32());
@@ -3833,6 +4045,73 @@ TEST_F(TestProjector, TestRandIntegerWithMinMax) {
     EXPECT_GE(value, 5);
     EXPECT_LE(value, 15);
   }
+}
+
+// Two schemas that differ only in the nullability of a field must not share a cached
+// projector, and a batch must match the schema the projector was built with. This
+// records the current behavior end to end, through the shared compiled-expression cache.
+TEST_F(TestProjector, TestProjectCacheSchemasDifferingInNullability) {
+  auto nullable_field = field("cache_nullability_f0", int32(), true);
+  auto required_field = field("cache_nullability_f0", int32(), false);
+  auto nullable_schema = arrow::schema({nullable_field});
+  auto required_schema = arrow::schema({required_field});
+  ASSERT_FALSE(nullable_schema->Equals(*required_schema));
+
+  // The same expression on each schema's own field: f0 + 10.
+  auto make_expression = [](const FieldPtr& input) {
+    auto node = TreeExprBuilder::MakeFunction(
+        "add", {TreeExprBuilder::MakeField(input), TreeExprBuilder::MakeLiteral(10)},
+        int32());
+    return TreeExprBuilder::MakeExpression(node, field("res", int32()));
+  };
+  auto configuration = TestConfiguration();
+
+  std::shared_ptr<Projector> nullable_projector;
+  ASSERT_OK(Projector::Make(nullable_schema, {make_expression(nullable_field)},
+                            configuration, &nullable_projector));
+  EXPECT_FALSE(nullable_projector->GetBuiltFromCache());
+
+  // The other schema is a different cache entry, not a hit on the first one.
+  std::shared_ptr<Projector> required_projector;
+  ASSERT_OK(Projector::Make(required_schema, {make_expression(required_field)},
+                            configuration, &required_projector));
+  EXPECT_FALSE(required_projector->GetBuiltFromCache());
+
+  // Building each one again is a hit on its own entry.
+  std::shared_ptr<Projector> nullable_again;
+  ASSERT_OK(Projector::Make(nullable_schema, {make_expression(nullable_field)},
+                            configuration, &nullable_again));
+  EXPECT_TRUE(nullable_again->GetBuiltFromCache());
+  std::shared_ptr<Projector> required_again;
+  ASSERT_OK(Projector::Make(required_schema, {make_expression(required_field)},
+                            configuration, &required_again));
+  EXPECT_TRUE(required_again->GetBuiltFromCache());
+
+  // Each projector evaluates correctly on a batch of its own schema, including a null.
+  auto nullable_batch = arrow::RecordBatch::Make(
+      nullable_schema, 3, {MakeArrowArrayInt32({1, 2, 3}, {true, false, true})});
+  auto required_batch =
+      arrow::RecordBatch::Make(required_schema, 3, {MakeArrowArrayInt32({1, 2, 3})});
+  auto expected_nullable = MakeArrowArrayInt32({11, 0, 13}, {true, false, true});
+  auto expected_required = MakeArrowArrayInt32({11, 12, 13});
+
+  for (const auto& projector : {nullable_projector, nullable_again}) {
+    arrow::ArrayVector outputs;
+    ASSERT_OK(projector->Evaluate(*nullable_batch, pool_, &outputs));
+    EXPECT_ARROW_ARRAY_EQUALS(expected_nullable, outputs.at(0));
+  }
+  for (const auto& projector : {required_projector, required_again}) {
+    arrow::ArrayVector outputs;
+    ASSERT_OK(projector->Evaluate(*required_batch, pool_, &outputs));
+    EXPECT_ARROW_ARRAY_EQUALS(expected_required, outputs.at(0));
+  }
+
+  // A batch of the other schema is rejected, in both directions.
+  arrow::ArrayVector outputs;
+  auto status = nullable_projector->Evaluate(*required_batch, pool_, &outputs);
+  EXPECT_TRUE(status.IsInvalid()) << status.ToString();
+  status = required_projector->Evaluate(*nullable_batch, pool_, &outputs);
+  EXPECT_TRUE(status.IsInvalid()) << status.ToString();
 }
 
 }  // namespace gandiva

@@ -226,6 +226,14 @@ std::shared_ptr<S3RetryStrategy> S3RetryStrategy::GetAwsStandardRetryStrategy(
           static_cast<long>(max_attempts)));  // NOLINT: runtime/int
 }
 
+namespace {
+
+// Defined below, next to S3ClientFinalizer.
+std::shared_ptr<Aws::Auth::AWSCredentialsProvider> MakeFinalizableCredentialsProvider(
+    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> provider);
+
+}  // namespace
+
 // -----------------------------------------------------------------------
 // S3Options implementation
 
@@ -234,8 +242,8 @@ S3Options::S3Options() {
 }
 
 void S3Options::ConfigureDefaultCredentials() {
-  credentials_provider =
-      std::make_shared<Aws::Auth::DefaultAWSCredentialsProviderChain>();
+  credentials_provider = MakeFinalizableCredentialsProvider(
+      std::make_shared<Aws::Auth::DefaultAWSCredentialsProviderChain>());
   credentials_kind = S3CredentialsKind::Default;
 }
 
@@ -266,8 +274,8 @@ void S3Options::ConfigureAssumeRoleWithWebIdentityCredentials() {
   // The AWS SDK uses environment variables AWS_DEFAULT_REGION,
   // AWS_ROLE_ARN, AWS_WEB_IDENTITY_TOKEN_FILE and AWS_ROLE_SESSION_NAME
   // to configure the required credentials
-  credentials_provider =
-      std::make_shared<Aws::Auth::STSAssumeRoleWebIdentityCredentialsProvider>();
+  credentials_provider = MakeFinalizableCredentialsProvider(
+      std::make_shared<Aws::Auth::STSAssumeRoleWebIdentityCredentialsProvider>());
   credentials_kind = S3CredentialsKind::WebIdentity;
 }
 
@@ -327,7 +335,50 @@ S3Options S3Options::FromAssumeRoleWithWebIdentity() {
 }
 
 Result<S3Options> S3Options::FromUri(const Uri& uri, std::string* out_path) {
-  S3Options options;
+  return FromUriAndOptions(uri, FileSystemFactoryOptions{}, out_path);
+}
+
+Result<S3Options> S3Options::FromUri(const std::string& uri_string,
+                                     std::string* out_path) {
+  Uri uri;
+  RETURN_NOT_OK(uri.Parse(uri_string));
+  return FromUri(uri, out_path);
+}
+
+Result<S3Options> S3Options::FromUriAndOptions(const ::arrow::util::Uri& uri,
+                                               const FileSystemFactoryOptions& options,
+                                               std::string* out_path) {
+  std::optional<std::string> access_key, secret_key, session_token;
+  std::shared_ptr<S3RetryStrategy> retry_strategy;
+  std::shared_ptr<const KeyValueMetadata> default_metadata;
+  for (const auto& [key, value] : options) {
+    if (key == "access_key") {
+      ARROW_ASSIGN_OR_RAISE(access_key, internal::GetOption<std::string>(key, value));
+    } else if (key == "secret_key") {
+      ARROW_ASSIGN_OR_RAISE(secret_key, internal::GetOption<std::string>(key, value));
+    } else if (key == "session_token") {
+      ARROW_ASSIGN_OR_RAISE(session_token, internal::GetOption<std::string>(key, value));
+    } else if (key == "retry_strategy") {
+      ARROW_ASSIGN_OR_RAISE(
+          retry_strategy,
+          internal::GetOption<std::shared_ptr<S3RetryStrategy>>(key, value));
+    } else if (key == "default_metadata") {
+      ARROW_ASSIGN_OR_RAISE(
+          default_metadata,
+          internal::GetConstSharedPtrOption<KeyValueMetadata>(key, value));
+    } else {
+      return Status::Invalid("Unexpected option for S3 filesystem: '", key, "'");
+    }
+  }
+
+  if (access_key.has_value() != secret_key.has_value()) {
+    return Status::Invalid(
+        "Both 'access_key' and 'secret_key' must be provided together");
+  }
+  if (session_token.has_value() && !access_key.has_value()) {
+    return Status::Invalid("'session_token' requires 'access_key' and 'secret_key'");
+  }
+  S3Options s3_options;
 
   const auto bucket = uri.host();
   auto path = uri.path();
@@ -356,67 +407,84 @@ Result<S3Options> S3Options::FromUri(const Uri& uri, std::string* out_path) {
   }
 
   const auto username = uri.username();
-  if (!username.empty()) {
-    options.ConfigureAccessKey(username, uri.password());
-  } else {
-    options.ConfigureDefaultCredentials();
+  const auto password = uri.password();
+  if (access_key.has_value() && (!username.empty() || !password.empty())) {
+    return Status::Invalid(
+        "Credentials provided both in the URI and through filesystem options");
   }
+
+  if (access_key.has_value()) {
+    s3_options.ConfigureAccessKey(*access_key, *secret_key, session_token.value_or(""));
+  } else if (!username.empty()) {
+    s3_options.ConfigureAccessKey(username, password);
+  } else {
+    s3_options.ConfigureDefaultCredentials();
+  }
+
   // Prefer AWS service-specific endpoint url
   auto s3_endpoint_env = arrow::internal::GetEnvVar(kAwsEndpointUrlS3EnvVar);
   if (s3_endpoint_env.ok()) {
-    options.endpoint_override = *s3_endpoint_env;
+    s3_options.endpoint_override = *s3_endpoint_env;
   } else {
     auto endpoint_env = arrow::internal::GetEnvVar(kAwsEndpointUrlEnvVar);
     if (endpoint_env.ok()) {
-      options.endpoint_override = *endpoint_env;
+      s3_options.endpoint_override = *endpoint_env;
     }
   }
 
   bool region_set = false;
   for (const auto& kv : options_map) {
     if (kv.first == "region") {
-      options.region = kv.second;
+      s3_options.region = kv.second;
       region_set = true;
     } else if (kv.first == "scheme") {
-      options.scheme = kv.second;
+      s3_options.scheme = kv.second;
     } else if (kv.first == "endpoint_override") {
-      options.endpoint_override = kv.second;
+      s3_options.endpoint_override = kv.second;
     } else if (kv.first == "allow_delayed_open") {
-      ARROW_ASSIGN_OR_RAISE(options.allow_delayed_open,
+      ARROW_ASSIGN_OR_RAISE(s3_options.allow_delayed_open,
                             ::arrow::internal::ParseBoolean(kv.second));
     } else if (kv.first == "allow_bucket_creation") {
-      ARROW_ASSIGN_OR_RAISE(options.allow_bucket_creation,
+      ARROW_ASSIGN_OR_RAISE(s3_options.allow_bucket_creation,
                             ::arrow::internal::ParseBoolean(kv.second));
     } else if (kv.first == "allow_bucket_deletion") {
-      ARROW_ASSIGN_OR_RAISE(options.allow_bucket_deletion,
+      ARROW_ASSIGN_OR_RAISE(s3_options.allow_bucket_deletion,
                             ::arrow::internal::ParseBoolean(kv.second));
     } else if (kv.first == "tls_ca_file_path") {
-      options.tls_ca_file_path = kv.second;
+      s3_options.tls_ca_file_path = kv.second;
     } else if (kv.first == "tls_ca_dir_path") {
-      options.tls_ca_dir_path = kv.second;
+      s3_options.tls_ca_dir_path = kv.second;
     } else if (kv.first == "tls_verify_certificates") {
-      ARROW_ASSIGN_OR_RAISE(options.tls_verify_certificates,
+      ARROW_ASSIGN_OR_RAISE(s3_options.tls_verify_certificates,
                             ::arrow::internal::ParseBoolean(kv.second));
     } else if (kv.first == "smart_defaults") {
-      options.smart_defaults = kv.second;
+      s3_options.smart_defaults = kv.second;
     } else {
       return Status::Invalid("Unexpected query parameter in S3 URI: '", kv.first, "'");
     }
   }
 
-  if (!region_set && !bucket.empty() && options.endpoint_override.empty()) {
-    // XXX Should we use a dedicated resolver with the given credentials?
-    ARROW_ASSIGN_OR_RAISE(options.region, ResolveS3BucketRegion(bucket));
+  if (retry_strategy) {
+    s3_options.retry_strategy = std::move(retry_strategy);
+  }
+  if (default_metadata) {
+    s3_options.default_metadata = std::move(default_metadata);
   }
 
-  return options;
+  if (!region_set && !bucket.empty() && s3_options.endpoint_override.empty()) {
+    // XXX Should we use a dedicated resolver with the given credentials?
+    ARROW_ASSIGN_OR_RAISE(s3_options.region, ResolveS3BucketRegion(bucket));
+  }
+
+  return s3_options;
 }
 
-Result<S3Options> S3Options::FromUri(const std::string& uri_string,
-                                     std::string* out_path) {
+Result<S3Options> S3Options::FromUriAndOptions(const std::string& uri_string,
+                                               const FileSystemFactoryOptions& options,
+                                               std::string* out_path) {
   Uri uri;
   RETURN_NOT_OK(uri.Parse(uri_string));
-  return FromUri(uri, out_path);
+  return FromUriAndOptions(uri, options, out_path);
 }
 
 bool S3Options::Equals(const S3Options& other) const {
@@ -840,8 +908,47 @@ class S3ClientHolder {
   std::shared_ptr<S3Client> client_;
 };
 
+// Credentials provider wrapper whose underlying provider is released by
+// FinalizeS3(), even if S3Options copies outlive it. CRT-based providers
+// (e.g. STS web identity) hold a reference to the default ClientBootstrap
+// and would otherwise make Aws::ShutdownAPI() block forever (GH-50188).
+class FinalizableCredentialsProvider : public Aws::Auth::AWSCredentialsProvider {
+ public:
+  explicit FinalizableCredentialsProvider(
+      std::shared_ptr<Aws::Auth::AWSCredentialsProvider> provider)
+      : provider_(std::move(provider)) {}
+
+  Aws::Auth::AWSCredentials GetAWSCredentials() override {
+    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> provider;
+    {
+      std::unique_lock lock(mutex_);
+      provider = provider_;
+    }
+    if (!provider) {
+      // S3 was finalized
+      return {};
+    }
+    return provider->GetAWSCredentials();
+  }
+
+  void Finalize() {
+    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> provider;
+    {
+      std::unique_lock lock(mutex_);
+      provider = std::move(provider_);
+    }
+    // Do not hold mutex while the provider destructor potentially runs
+  }
+
+ private:
+  std::mutex mutex_;
+  std::shared_ptr<Aws::Auth::AWSCredentialsProvider> provider_;
+};
+
 class S3ClientFinalizer : public std::enable_shared_from_this<S3ClientFinalizer> {
   using ClientHolderList = std::vector<std::weak_ptr<S3ClientHolder>>;
+  using CredentialsProviderList =
+      std::vector<std::weak_ptr<FinalizableCredentialsProvider>>;
 
  public:
   Result<std::shared_ptr<S3ClientHolder>> AddClient(std::shared_ptr<S3Client> client) {
@@ -861,11 +968,27 @@ class S3ClientFinalizer : public std::enable_shared_from_this<S3ClientFinalizer>
     return holder;
   }
 
+  void AddCredentialsProvider(
+      const std::shared_ptr<FinalizableCredentialsProvider>& provider) {
+    std::unique_lock lock(mutex_);
+    if (finalized_) {
+      lock.unlock();
+      provider->Finalize();
+      return;
+    }
+    auto end = std::remove_if(
+        providers_.begin(), providers_.end(),
+        [](std::weak_ptr<FinalizableCredentialsProvider> p) { return p.expired(); });
+    providers_.erase(end, providers_.end());
+    providers_.emplace_back(provider);
+  }
+
   void Finalize() {
     std::unique_lock lock(mutex_);
     finalized_ = true;
 
     ClientHolderList finalizing = std::move(holders_);
+    CredentialsProviderList finalizing_providers = std::move(providers_);
     lock.unlock();  // avoid lock ordering issue with S3ClientHolder::Finalize
 
     // Finalize all client holders, such that no S3Client remains alive
@@ -874,6 +997,14 @@ class S3ClientFinalizer : public std::enable_shared_from_this<S3ClientFinalizer>
       auto holder = weak_holder.lock();
       if (holder) {
         holder->Finalize();
+      }
+    }
+    // Then release the credentials providers, which S3Options instances
+    // may still reference (GH-50188).
+    for (auto&& weak_provider : finalizing_providers) {
+      auto provider = weak_provider.lock();
+      if (provider) {
+        provider->Finalize();
       }
     }
   }
@@ -885,6 +1016,7 @@ class S3ClientFinalizer : public std::enable_shared_from_this<S3ClientFinalizer>
 
   std::shared_mutex mutex_;
   ClientHolderList holders_;
+  CredentialsProviderList providers_;
   bool finalized_ = false;
 };
 
@@ -940,6 +1072,13 @@ std::shared_ptr<S3ClientFinalizer> GetClientFinalizer() {
 Result<std::shared_ptr<S3ClientHolder>> GetClientHolder(
     std::shared_ptr<S3Client> client) {
   return GetClientFinalizer()->AddClient(std::move(client));
+}
+
+std::shared_ptr<Aws::Auth::AWSCredentialsProvider> MakeFinalizableCredentialsProvider(
+    std::shared_ptr<Aws::Auth::AWSCredentialsProvider> provider) {
+  auto wrapped = std::make_shared<FinalizableCredentialsProvider>(std::move(provider));
+  GetClientFinalizer()->AddCredentialsProvider(wrapped);
+  return wrapped;
 }
 
 // -----------------------------------------------------------------------
@@ -1301,6 +1440,7 @@ std::shared_ptr<const KeyValueMetadata> GetObjectMetadata(const ObjectResult& re
 
   md->Append("Content-Length", ToChars(result.GetContentLength()));
   push("Cache-Control", result.GetCacheControl());
+  push("Content-Encoding", result.GetContentEncoding());
   push("Content-Type", result.GetContentType());
   push("Content-Language", result.GetContentLanguage());
   push("ETag", result.GetETag());
@@ -1319,6 +1459,7 @@ struct ObjectMetadataSetter {
   static std::unordered_map<std::string, Setter> GetSetters() {
     return {{"ACL", CannedACLSetter()},
             {"Cache-Control", StringSetter(&ObjectRequest::SetCacheControl)},
+            {"Content-Encoding", StringSetter(&ObjectRequest::SetContentEncoding)},
             {"Content-Type", ContentTypeSetter()},
             {"Content-Language", StringSetter(&ObjectRequest::SetContentLanguage)},
             {"Expires", DateTimeSetter(&ObjectRequest::SetExpires)}};
@@ -1545,8 +1686,7 @@ class ObjectInputFile final : public io::RandomAccessFile {
       DCHECK_LE(bytes_read, nbytes);
       RETURN_NOT_OK(buf->Resize(bytes_read));
     }
-    // R build with openSUSE155 requires an explicit shared_ptr construction
-    return std::shared_ptr<Buffer>(std::move(buf));
+    return buf;
   }
 
   Result<int64_t> Read(int64_t nbytes, void* out) override {
@@ -3052,13 +3192,21 @@ Result<std::string> S3FileSystem::MakeUri(std::string path) const {
   if (path.length() <= 1 || path[0] != '/') {
     return Status::Invalid("MakeUri requires an absolute, non-root path, got ", path);
   }
-  ARROW_ASSIGN_OR_RAISE(auto uri, util::UriFromAbsolutePath(path));
-  if (!options().GetAccessKey().empty()) {
-    uri = "s3://" + options().GetAccessKey() + ":" + options().GetSecretKey() + "@" +
-          uri.substr("file:///"s.size());
-  } else {
-    uri = "s3" + uri.substr("file"s.size());
+  ARROW_ASSIGN_OR_RAISE(auto uri_from_path, util::UriFromAbsolutePath(path));
+  constexpr std::string_view kFileScheme = "file://";
+  std::string_view uri_view(uri_from_path);
+  if (uri_view.starts_with(kFileScheme)) {
+    uri_view.remove_prefix(kFileScheme.size());
   }
+  if (uri_view.starts_with("/")) {
+    // Remove leading slash if present
+    uri_view.remove_prefix(1);
+  }
+  std::string uri = "s3://";
+  if (!options().GetAccessKey().empty()) {
+    uri += options().GetAccessKey() + ":" + options().GetSecretKey() + "@";
+  }
+  uri += std::string(uri_view);
   uri += "?";
   uri += "region=" + util::UriEscape(options().region);
   uri += "&";
@@ -3603,11 +3751,13 @@ Result<std::string> ResolveS3BucketRegion(const std::string& bucket) {
 
 auto kS3FileSystemModule = ARROW_REGISTER_FILESYSTEM(
     "s3",
-    [](const arrow::util::Uri& uri, const io::IOContext& io_context,
+    [](const arrow::util::Uri& uri, const FileSystemFactoryOptions& options,
+       const io::IOContext& io_context,
        std::string* out_path) -> Result<std::shared_ptr<fs::FileSystem>> {
       RETURN_NOT_OK(EnsureS3Initialized());
-      ARROW_ASSIGN_OR_RAISE(auto options, S3Options::FromUri(uri, out_path));
-      return S3FileSystem::Make(options, io_context);
+      ARROW_ASSIGN_OR_RAISE(auto s3_options,
+                            S3Options::FromUriAndOptions(uri, options, out_path));
+      return S3FileSystem::Make(s3_options, io_context);
     },
     [] { DCHECK_OK(EnsureS3Finalized()); });
 

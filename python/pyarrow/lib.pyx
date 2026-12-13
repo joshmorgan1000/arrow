@@ -38,6 +38,10 @@ cimport cpython as cp
 
 # Initialize NumPy C API only if numpy was able to be imported
 if np is not None:
+    if int(np.__version__.partition('.')[0]) < 2:
+        raise ImportError(
+            f"pyarrow requires NumPy 2.0 or newer, found {np.__version__}"
+        )
     arrow_init_numpy()
 
 # Initialize PyArrow C++ API
@@ -45,6 +49,8 @@ if np is not None:
 import_pyarrow()
 
 
+Month = NewMonthTupleType()
+DayTime = NewDayTimeTupleType()
 MonthDayNano = NewMonthDayNanoTupleType()
 
 
@@ -126,6 +132,8 @@ Type_TIMESTAMP = _Type_TIMESTAMP
 Type_TIME32 = _Type_TIME32
 Type_TIME64 = _Type_TIME64
 Type_DURATION = _Type_DURATION
+Type_INTERVAL_MONTHS = _Type_INTERVAL_MONTHS
+Type_INTERVAL_DAY_TIME = _Type_INTERVAL_DAY_TIME
 Type_INTERVAL_MONTH_DAY_NANO = _Type_INTERVAL_MONTH_DAY_NANO
 Type_BINARY = _Type_BINARY
 Type_STRING = _Type_STRING
@@ -145,8 +153,6 @@ Type_SPARSE_UNION = _Type_SPARSE_UNION
 Type_DENSE_UNION = _Type_DENSE_UNION
 Type_DICTIONARY = _Type_DICTIONARY
 Type_RUN_END_ENCODED = _Type_RUN_END_ENCODED
-Type_INTERVAL_MONTHS = _Type_INTERVAL_MONTHS
-Type_INTERVAL_DAY_TIME = _Type_INTERVAL_DAY_TIME
 
 UnionMode_SPARSE = _UnionMode_SPARSE
 UnionMode_DENSE = _UnionMode_DENSE

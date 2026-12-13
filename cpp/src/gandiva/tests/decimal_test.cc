@@ -67,6 +67,42 @@ std::vector<Decimal128> TestDecimal::MakeDecimalVector(std::vector<std::string> 
   return ret;
 }
 
+TEST_F(TestDecimal, CastLargeBatch) {
+  // Allocating decimal return slots in the record loop can exhaust the stack
+  // when optimization is disabled. A single int32-to-decimal cast is sufficient.
+  constexpr int kNumRecords = 1 << 19;
+  auto input_field = arrow::field("large_batch_decimal", arrow::int32());
+  auto schema = arrow::schema({input_field});
+  auto decimal_type = arrow::decimal128(10, 0);
+  auto decimal = TreeExprBuilder::MakeFunction(
+      "castDECIMAL", {TreeExprBuilder::MakeField(input_field)}, decimal_type);
+  auto expression =
+      TreeExprBuilder::MakeExpression(decimal, arrow::field("result", decimal_type));
+
+  std::vector<int32_t> values(kNumRecords);
+  std::vector<bool> validity(kNumRecords);
+  std::vector<Decimal128> expected_values(kNumRecords);
+  for (int i = 0; i < kNumRecords; ++i) {
+    values[i] = i % 17 - 8;
+    validity[i] = i % 11 != 0;
+    expected_values[i] = Decimal128(values[i]);
+  }
+  auto batch = arrow::RecordBatch::Make(schema, kNumRecords,
+                                        {MakeArrowArrayInt32(values, validity)});
+  auto expected = MakeArrowArrayDecimal(decimal_type, expected_values, validity);
+
+  for (bool optimize : {false, true}) {
+    SCOPED_TRACE(optimize);
+    auto config = std::make_shared<Configuration>(optimize);
+    std::shared_ptr<Projector> projector;
+    ASSERT_OK(Projector::Make(schema, {expression}, config, &projector));
+    arrow::ArrayVector output;
+    ASSERT_OK(projector->Evaluate(*batch, pool_, &output));
+    ASSERT_EQ(output.size(), 1);
+    EXPECT_ARROW_ARRAY_EQUALS(expected, output[0]);
+  }
+}
+
 TEST_F(TestDecimal, TestSimple) {
   // schema for input fields
   constexpr int32_t precision = 36;
@@ -974,6 +1010,41 @@ TEST_F(TestDecimal, TestCastVarCharDecimal) {
   // Validate results
   EXPECT_ARROW_ARRAY_EQUALS(exp, outputs[0]);
   EXPECT_ARROW_ARRAY_EQUALS(exp, outputs[1]);
+}
+
+// Regression test for GH-50140: castVARCHAR(decimal) must fail gracefully instead
+// of corrupting native memory (SIGSEGV) when given an invalid output length.
+TEST_F(TestDecimal, TestCastVarCharDecimalNegativeLength) {
+  constexpr int32_t precision = 38;
+  constexpr int32_t scale = 2;
+  auto decimal_type = std::make_shared<arrow::Decimal128Type>(precision, scale);
+
+  auto field_dec = field("dec", decimal_type);
+  auto schema = arrow::schema({field_dec});
+  auto field_res_str = field("res_str", utf8());
+
+  auto node_dec = TreeExprBuilder::MakeField(field_dec);
+  // A negative output length must not be used as a memcpy size.
+  auto neg_len = TreeExprBuilder::MakeLiteral(static_cast<int64_t>(-1));
+  auto cast_varchar =
+      TreeExprBuilder::MakeFunction("castVARCHAR", {node_dec, neg_len}, utf8());
+  auto expr = TreeExprBuilder::MakeExpression(cast_varchar, field_res_str);
+
+  std::shared_ptr<Projector> projector;
+  auto status = Projector::Make(schema, {expr}, TestConfiguration(), &projector);
+  EXPECT_TRUE(status.ok()) << status.message();
+
+  auto array_dec =
+      MakeArrowArrayDecimal(decimal_type, MakeDecimalVector({"10.51"}, scale), {true});
+  auto in_batch = arrow::RecordBatch::Make(schema, 1, {array_dec});
+
+  arrow::ArrayVector outputs;
+  status = projector->Evaluate(*in_batch, pool_, &outputs);
+  // The evaluation should report a graceful error rather than crash.
+  EXPECT_FALSE(status.ok()) << status.message();
+  EXPECT_NE(status.message().find("Output buffer length can't be negative"),
+            std::string::npos)
+      << status.message();
 }
 
 TEST_F(TestDecimal, TestCastDecimalVarChar) {

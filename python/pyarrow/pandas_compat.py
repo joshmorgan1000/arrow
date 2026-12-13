@@ -93,7 +93,7 @@ def get_numpy_logical_type_map():
     global _numpy_logical_type_map
     if not _numpy_logical_type_map:
         _numpy_logical_type_map.update({
-            np.bool_: 'bool',
+            np.bool: 'bool',
             np.int8: 'int8',
             np.int16: 'int16',
             np.int32: 'int32',
@@ -277,7 +277,7 @@ def construct_metadata(columns_to_convert, df, column_names, index_levels,
     else:
         index_descriptors = index_column_metadata = column_indexes = []
 
-    attributes = df.attrs if hasattr(df, "attrs") else {}
+    attributes = df.attrs
 
     try:
         json.dumps(attributes)
@@ -378,7 +378,10 @@ def _index_level_name(index, i, column_names):
     if index.name is not None and index.name not in column_names:
         return _column_name_to_strings(index.name)
     else:
-        return f'__index_level_{i:d}__'
+        j = i
+        while f'__index_level_{j:d}__' in column_names:
+            j += 1
+        return f'__index_level_{j:d}__'
 
 
 def _get_columns_to_convert(df, schema, preserve_index, columns):
@@ -419,7 +422,9 @@ def _get_columns_to_convert(df, schema, preserve_index, columns):
     index_descriptors = []
     index_column_names = []
     for i, index_level in enumerate(index_levels):
-        name = _index_level_name(index_level, i, column_names)
+        name = _index_level_name(
+            index_level, i, column_names + index_column_names
+        )
         if (isinstance(index_level, _pandas_api.pd.RangeIndex) and
                 preserve_index is None):
             descr = _get_range_index_descriptor(index_level)
@@ -532,19 +537,22 @@ def _level_name(name):
 
 
 def _get_range_index_descriptor(level):
-    # public start/stop/step attributes added in pandas 0.25.0
     return {
         'kind': 'range',
         'name': _level_name(level.name),
-        'start': _pandas_api.get_rangeindex_attribute(level, 'start'),
-        'stop': _pandas_api.get_rangeindex_attribute(level, 'stop'),
-        'step': _pandas_api.get_rangeindex_attribute(level, 'step')
+        'start': level.start,
+        'stop': level.stop,
+        'step': level.step
     }
 
 
 def _get_index_level_values(index):
-    n = len(getattr(index, 'levels', [index]))
-    return [index.get_level_values(i) for i in range(n)]
+    if not hasattr(index, 'levels'):
+        return [index.get_level_values(0)]
+    # get_level_values() matches integers against level names first
+    positional = index.set_names(list(range(index.nlevels)))
+    return [positional.get_level_values(i).rename(name)
+            for i, name in enumerate(index.names)]
 
 
 def _resolve_columns_of_interest(df, schema, columns):
@@ -574,7 +582,7 @@ def dataframe_to_types(df, preserve_index, columns=None):
     types = []
     # If pandas knows type, skip conversion
     for c in columns_to_convert:
-        values = c.values
+        values = _pandas_api.get_values(c)
         if _pandas_api.is_categorical(values):
             type_ = pa.array(c, from_pandas=True).type
         elif _pandas_api.is_extension_array_dtype(values):
@@ -642,10 +650,13 @@ def dataframe_to_arrays(df, schema, preserve_index, nthreads=1, columns=None,
                              f"had {result.null_count} null values")
         return result
 
-    def _can_definitely_zero_copy(arr):
-        return (isinstance(arr, np.ndarray) and
-                arr.flags.contiguous and
-                issubclass(arr.dtype.type, np.integer))
+    def _can_definitely_zero_copy(ser):
+        if isinstance(ser.dtype, np.dtype):
+            arr = ser.values
+            return (isinstance(arr, np.ndarray) and
+                    arr.flags.contiguous and
+                    issubclass(arr.dtype.type, np.integer))
+        return False
 
     if nthreads == 1:
         arrays = [convert_column(c, f)
@@ -654,7 +665,7 @@ def dataframe_to_arrays(df, schema, preserve_index, nthreads=1, columns=None,
         arrays = []
         with futures.ThreadPoolExecutor(nthreads) as executor:
             for c, f in zip(columns_to_convert, convert_fields):
-                if _can_definitely_zero_copy(c.values):
+                if _can_definitely_zero_copy(c):
                     arrays.append(convert_column(c, f))
                 else:
                     arrays.append(executor.submit(convert_column, c, f))
@@ -754,17 +765,9 @@ def _reconstruct_block(item, columns=None, extension_columns=None, return_block=
     elif 'timezone' in item:
         unit, _ = np.datetime_data(block_arr.dtype)
         dtype = make_datetimetz(unit, item['timezone'])
-        if _pandas_api.is_ge_v21():
-            arr = _pandas_api.pd.array(
-                block_arr.view("int64"), dtype=dtype, copy=False
-            )
-        else:
-            arr = block_arr
-            if return_block:
-                block = _int.make_block(block_arr, placement=placement,
-                                        klass=_int.DatetimeTZBlock,
-                                        dtype=dtype)
-                return block
+        arr = _pandas_api.pd.array(
+            block_arr.view("int64"), dtype=dtype, copy=False
+        )
     elif 'py_array' in item:
         # create ExtensionBlock
         arr = item['py_array']
@@ -785,9 +788,7 @@ def _reconstruct_block(item, columns=None, extension_columns=None, return_block=
 
 
 def make_datetimetz(unit, tz):
-    if _pandas_api.is_v1():
-        unit = 'ns'  # ARROW-3789: Coerce date/timestamp types to datetime64[ns]
-    tz = pa.lib.string_to_tzinfo(tz)
+    tz = pa.lib.string_to_tzinfo(tz, prefer_zoneinfo=_pandas_api.is_ge_v3())
     return _pandas_api.datetimetz_type(unit, tz=tz)
 
 
@@ -843,10 +844,7 @@ def table_to_dataframe(
         ]
         axes = [columns, index]
         mgr = BlockManager(blocks, axes)
-        if _pandas_api.is_ge_v21():
-            df = DataFrame._from_mgr(mgr, mgr.axes)
-        else:
-            df = DataFrame(mgr)
+        df = DataFrame._from_mgr(mgr, mgr.axes)
 
         df.attrs = attributes
 
@@ -880,10 +878,6 @@ def _get_extension_dtypes(table, columns_metadata, types_mapper, options, catego
     categories = categories or []
 
     ext_columns = {}
-
-    # older pandas version that does not yet support extension dtypes
-    if _pandas_api.extension_dtype is None:
-        return ext_columns
 
     # use the specified mapping of built-in arrow types to pandas dtypes
     if types_mapper:
@@ -1173,7 +1167,27 @@ def _reconstruct_columns_from_metadata(columns, column_indexes):
     new_levels = []
     encoder = operator.methodcaller('encode', 'UTF-8')
 
+    def validate_dtype(dt, field):
+        if not isinstance(dt, str):
+            raise ValueError(
+                f"Malformed pandas metadata: {field} should be a string")
+        try:
+            dt = np.dtype(dt)
+        except TypeError:
+            # only validate actual numpy dtypes here (other values such as
+            # pandas dtypes will be validated later when used)
+            return
+        if dt.kind == 'V':
+            raise ValueError("Malformed pandas metadata: structured dtype")
+        # Let NumPy further validate the dtype
+        dt.descr
+
     for level, pandas_dtype, numpy_dtype in levels_dtypes:
+        # Validate incoming dtypes for NumPy versions before 2.6.0
+        # (see https://github.com/numpy/numpy/pull/31332)
+        validate_dtype(pandas_dtype, "pandas_type")
+        validate_dtype(numpy_dtype, "numpy_type")
+
         dtype = _pandas_type_to_numpy_type(pandas_dtype)
         # Since our metadata is UTF-8 encoded, Python turns things that were
         # bytes into unicode strings when json.loads-ing them. We need to
@@ -1183,7 +1197,8 @@ def _reconstruct_columns_from_metadata(columns, column_indexes):
         # ARROW-13756: if index is timezone aware DataTimeIndex
         elif pandas_dtype == "datetimetz":
             tz = pa.lib.string_to_tzinfo(
-                column_indexes[0]['metadata']['timezone'])
+                column_indexes[0]['metadata']['timezone'],
+                prefer_zoneinfo=_pandas_api.is_ge_v3())
             level = pd.to_datetime(level, utc=True).tz_convert(tz)
             if _pandas_api.is_ge_v3():
                 # with pandas 3+, to_datetime returns a unit depending on the string
@@ -1289,7 +1304,7 @@ def make_tz_aware(series, tz):
     """
     Make a datetime64 Series timezone-aware for the given tz
     """
-    tz = pa.lib.string_to_tzinfo(tz)
+    tz = pa.lib.string_to_tzinfo(tz, prefer_zoneinfo=_pandas_api.is_ge_v3())
     series = (series.dt.tz_localize('utc')
                     .dt.tz_convert(tz))
     return series

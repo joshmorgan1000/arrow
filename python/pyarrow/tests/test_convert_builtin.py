@@ -27,7 +27,7 @@ import pytest
 try:
     import numpy as np
 except ImportError:
-    np = None
+    np = None  # type: ignore[assignment]
 
 from pyarrow.pandas_compat import _pandas_api  # noqa
 import pyarrow as pa
@@ -128,6 +128,29 @@ def test_failing_iterator():
         pa.array((1 // 0 for x in range(10)), size=10)
 
 
+def test_failing_iterator_does_not_leak():
+    # GH-50591
+    import gc
+    import sys
+
+    # Create an arbitrary long int that is hopefully not cached by the interpreter
+    value = 10**20
+
+    def raising_iter():
+        for _ in range(5):
+            yield value
+        raise ValueError("boom")
+
+    gc.collect()
+    original_refcount = sys.getrefcount(value)
+
+    with pytest.raises(ValueError, match="boom"):
+        pa.array(raising_iter(), size=100)
+
+    gc.collect()
+    assert sys.getrefcount(value) == original_refcount
+
+
 class ObjectWithOnlyGetitem:
     def __getitem__(self, key):
         return 3
@@ -217,7 +240,7 @@ def test_sequence_boolean(seq):
 @pytest.mark.numpy
 @parametrize_with_sequence_types
 def test_sequence_numpy_boolean(seq):
-    expected = [np.bool_(True), None, np.bool_(False), None]
+    expected = [np.bool(True), None, np.bool(False), None]
     arr = pa.array(seq(expected))
     assert arr.type == pa.bool_()
     assert arr.to_pylist() == [True, None, False, None]
@@ -2361,6 +2384,7 @@ def test_auto_chunking_list_of_binary():
     assert arr.chunk(1).to_pylist() == [['x' * 1024]] * 2
 
 
+@pytest.mark.numpy
 @pytest.mark.large_memory
 def test_auto_chunking_list_like():
     item = np.ones((2**28,), dtype='uint8')
@@ -2429,6 +2453,7 @@ def test_nested_auto_chunking(ty, char):
     }
 
 
+@pytest.mark.numpy
 @pytest.mark.large_memory
 def test_array_from_pylist_data_overflow():
     # Regression test for ARROW-12983
@@ -2451,6 +2476,7 @@ def test_array_from_pylist_data_overflow():
     assert len(arr.chunks) > 1
 
 
+@pytest.mark.numpy
 @pytest.mark.slow
 @pytest.mark.large_memory
 def test_array_from_pylist_offset_overflow():
@@ -2510,6 +2536,16 @@ def test_array_from_pylist_offset_overflow():
         [None, datetime.datetime(2014, 1, 1)],
         [None, pa.scalar(datetime.datetime(2014, 1, 1))],
         pa.timestamp('us')
+    ),
+    (
+        [pa.Month([10])],
+        [pa.scalar(pa.Month([10]))],
+        pa.month_interval()
+    ),
+    (
+        [pa.DayTime([1, -100])],
+        [pa.scalar(pa.DayTime([1, -100]))],
+        pa.day_time_interval()
     ),
     (
         [pa.MonthDayNano([1, -1, -10100])],

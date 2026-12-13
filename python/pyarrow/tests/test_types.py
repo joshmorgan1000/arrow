@@ -20,6 +20,7 @@ from collections.abc import Iterator, Mapping
 from functools import partial
 import datetime
 import sys
+import zoneinfo
 
 import pytest
 import hypothesis as h
@@ -27,13 +28,13 @@ import hypothesis.strategies as st
 try:
     import hypothesis.extra.pytz as tzst
 except ImportError:
-    tzst = None
+    tzst = None  # type: ignore[assignment]
 import weakref
 
 try:
     import numpy as np
 except ImportError:
-    np = None
+    np = None  # type: ignore[assignment]
 import pyarrow as pa
 import pyarrow.types as types
 import pyarrow.tests.strategies as past
@@ -54,6 +55,9 @@ def get_many_types():
         pa.timestamp('us', tz='UTC'),
         pa.timestamp('us', tz='Europe/Paris'),
         pa.duration('s'),
+        pa.month_interval(),
+        pa.day_time_interval(),
+        pa.month_day_nano_interval(),
         pa.float16(),
         pa.float32(),
         pa.float64(),
@@ -243,7 +247,10 @@ def test_is_nested_or_struct():
     assert types.is_nested(pa.large_list(pa.int32()))
     assert types.is_nested(pa.list_view(pa.int32()))
     assert types.is_nested(pa.large_list_view(pa.int32()))
+    assert types.is_nested(pa.map_(pa.string(), pa.int32()))
+    assert types.is_nested(pa.run_end_encoded(pa.int32(), pa.string()))
     assert not types.is_nested(pa.int32())
+    assert not types.is_nested(pa.dictionary(pa.int32(), pa.string()))
 
 
 def test_is_union():
@@ -297,7 +304,8 @@ def test_is_temporal_date_time_timestamp():
     time_types = [pa.time32('s'), pa.time64('ns')]
     timestamp_types = [pa.timestamp('ms')]
     duration_types = [pa.duration('ms')]
-    interval_types = [pa.month_day_nano_interval()]
+    interval_types = [pa.month_interval(), pa.day_time_interval(),
+                      pa.month_day_nano_interval()]
 
     for case in (date_types + time_types + timestamp_types + duration_types +
                  interval_types):
@@ -411,7 +419,7 @@ def test_tzinfo_to_string_errors():
 if tzst:
     timezones = tzst.timezones()
 else:
-    timezones = st.none()
+    timezones = st.none()  # type: ignore[assignment]
 
 
 @h.given(timezones)
@@ -491,35 +499,45 @@ def test_convert_custom_tzinfo_objects_to_string():
 
 def test_string_to_tzinfo():
     string = ['UTC', 'Europe/Paris', '+03:00', '+01:30', '-02:00']
-    try:
-        import pytz
-        expected = [pytz.utc, pytz.timezone('Europe/Paris'),
-                    pytz.FixedOffset(180), pytz.FixedOffset(90),
-                    pytz.FixedOffset(-120)]
-        result = [pa.lib.string_to_tzinfo(i) for i in string]
-        assert result == expected
-
-    except ImportError:
-        try:
-            import zoneinfo
-            expected = [zoneinfo.ZoneInfo(key='UTC'),
-                        zoneinfo.ZoneInfo(key='Europe/Paris'),
-                        datetime.timezone(datetime.timedelta(hours=3)),
-                        datetime.timezone(
-                            datetime.timedelta(hours=1, minutes=30)),
-                        datetime.timezone(-datetime.timedelta(hours=2))]
-            result = [pa.lib.string_to_tzinfo(i) for i in string]
-            assert result == expected
-
-        except ImportError:
-            pytest.skip('requires pytz or zoneinfo to be installed')
+    result = [pa.lib.string_to_tzinfo(i) for i in string]
+    expected = [
+        zoneinfo.ZoneInfo('UTC'),
+        zoneinfo.ZoneInfo('Europe/Paris'),
+        datetime.timezone(datetime.timedelta(hours=3)),
+        datetime.timezone(datetime.timedelta(hours=1, minutes=30)),
+        datetime.timezone(-datetime.timedelta(hours=2)),
+    ]
+    assert result == expected
 
 
-def test_timezone_string_roundtrip_pytz():
+def test_string_to_tzinfo_prefer_zoneinfo_false():
+    pytz = pytest.importorskip("pytz")
+    result = pa.lib.string_to_tzinfo("Europe/Brussels", prefer_zoneinfo=False)
+    assert result == pytz.timezone("Europe/Brussels")
+    result = pa.lib.string_to_tzinfo("+01:30", prefer_zoneinfo=False)
+    assert result == pytz.FixedOffset(90)
+
+
+def test_string_to_tzinfo_pytz_fallback():
     pytz = pytest.importorskip("pytz")
 
-    tz = [pytz.FixedOffset(90), pytz.FixedOffset(-90),
-          pytz.utc, pytz.timezone('America/New_York')]
+    try:
+        zoneinfo.ZoneInfo("europe/brussels")
+    except zoneinfo.ZoneInfoNotFoundError:
+        pass
+    else:
+        pytest.skip("zoneinfo supports lower-case names on this platform")
+
+    result = pa.lib.string_to_tzinfo("europe/brussels")
+    expected = pytz.timezone("Europe/Brussels")
+    assert result == expected
+
+
+def test_timezone_string_roundtrip():
+    tz = [datetime.timezone(datetime.timedelta(hours=1, minutes=30)),
+          datetime.timezone(datetime.timedelta(hours=-1, minutes=-30)),
+          zoneinfo.ZoneInfo('UTC'),
+          zoneinfo.ZoneInfo('America/New_York')]
     name = ['+01:30', '-01:30', 'UTC', 'America/New_York']
 
     assert [pa.lib.tzinfo_to_string(i) for i in tz] == name
@@ -738,7 +756,7 @@ def test_struct_type():
         ty.field(None)
 
     for a, b in zip(ty, fields):
-        a == b
+        assert a == b
 
     # Construct from list of tuples
     ty = pa.struct([('a', pa.int64()),
@@ -746,7 +764,7 @@ def test_struct_type():
                     ('b', pa.int32())])
     assert list(ty) == fields
     for a, b in zip(ty, fields):
-        a == b
+        assert a == b
 
     # Construct from mapping
     fields = [pa.field('a', pa.int64()),
@@ -755,7 +773,7 @@ def test_struct_type():
                                 ('b', pa.int32())]))
     assert list(ty) == fields
     for a, b in zip(ty, fields):
-        a == b
+        assert a == b
 
     # Invalid args
     with pytest.raises(TypeError):
@@ -1084,12 +1102,14 @@ def test_timedelta_overflow():
         pa.scalar(d, type=pa.duration('ns'))
 
     # microsecond resolution, not overflow
-    pa.scalar(d, type=pa.duration('us')).as_py() == d
+    assert pa.scalar(d, type=pa.duration('us')).as_py() == d
 
-    # second/millisecond resolution, not overflow
+    # second/millisecond resolution, not overflow (sub-unit part is truncated)
     for d in [datetime.timedelta.min, datetime.timedelta.max]:
-        pa.scalar(d, type=pa.duration('ms')).as_py() == d
-        pa.scalar(d, type=pa.duration('s')).as_py() == d
+        ms = datetime.timedelta(milliseconds=1)
+        assert pa.scalar(d, type=pa.duration('ms')).as_py() == d // ms * ms
+        s = datetime.timedelta(seconds=1)
+        assert pa.scalar(d, type=pa.duration('s')).as_py() == d // s * s
 
 
 def test_type_equality_operators():
@@ -1339,8 +1359,8 @@ def test_is_boolean_value():
     assert pa.types.is_boolean_value(True)
     assert pa.types.is_boolean_value(False)
     if np is not None:
-        assert pa.types.is_boolean_value(np.bool_(True))
-        assert pa.types.is_boolean_value(np.bool_(False))
+        assert pa.types.is_boolean_value(np.bool(True))
+        assert pa.types.is_boolean_value(np.bool(False))
 
 
 @h.settings(suppress_health_check=(h.HealthCheck.too_slow,))

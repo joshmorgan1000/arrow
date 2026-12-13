@@ -56,14 +56,15 @@ if "%VERSION%"=="" (
 
 set ARROW_TEST_DATA=!ARROW_SOURCE!\testing\data
 set PARQUET_TEST_DATA=!ARROW_SOURCE!\cpp\submodules\parquet-testing\data
-set PYTHON=3.10
+set PYTHON=3.11
 
 @rem Using call with conda.bat seems necessary to avoid terminating the batch
 @rem script execution
-call conda create --no-shortcuts -c conda-forge -f -q -y -p %_VERIFICATION_CONDA_ENV% ^
+call conda create --no-shortcuts -c conda-forge -q -y -p %_VERIFICATION_CONDA_ENV% ^
     --file=!ARROW_SOURCE!\ci\conda_env_cpp.txt ^
     --file=!ARROW_SOURCE!\ci\conda_env_python.txt ^
     git ^
+    pip ^
     python=%PYTHON% ^
     || exit /B 1
 
@@ -83,8 +84,9 @@ set PATH=%INSTALL_DIR%\bin;%PATH%
 mkdir !ARROW_SOURCE!\cpp\build
 pushd !ARROW_SOURCE!\cpp\build
 
-@rem This is the path for Visual Studio Community 2017
-call "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Auxiliary\Build\vcvarsall.bat" x64
+@REM Setup MSVC environment. Find the Visual Studio Path first.
+for /f "usebackq delims=" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "VS_INSTALL_PATH=%%i"
+call "%VS_INSTALL_PATH%\VC\Auxiliary\Build\vcvarsall.bat" x64 || exit /B 1
 
 @rem NOTE(wesm): not using Ninja for now to be able to more easily control the
 @rem generator used
@@ -115,7 +117,7 @@ cmake -G "%GENERATOR%" ^
       -DCMAKE_PREFIX_PATH=%CONDA_PREFIX%\Library ^
       -DCMAKE_UNITY_BUILD=ON ^
       -DPARQUET_REQUIRE_ENCRYPTION=ON ^
-      ..  || exit /B
+      ..  || exit /B 1
 
 cmake --build . --target INSTALL --config Release || exit /B 1
 
@@ -132,8 +134,8 @@ popd
 @rem Build and import pyarrow
 pushd !ARROW_SOURCE!\python
 
-pip install build || exit /B 1
-pip install -r requirements-test.txt || exit /B 1
+python -m pip install build || exit /B 1
+python -m pip install -r requirements-test.txt || exit /B 1
 
 set CMAKE_GENERATOR=%GENERATOR%
 set PYARROW_WITH_FLIGHT=1
@@ -144,7 +146,7 @@ set PYARROW_TEST_CYTHON=OFF
 set PYARROW_BUNDLE_ARROW_CPP=ON
 python -m build --sdist --wheel . --no-isolation || exit /B 1
 @rem Install the built wheel to verify it works
-for %%f in (dist\*.whl) do pip install %%f || exit /B 1
+for %%f in (dist\*.whl) do python -m pip install %%f || exit /B 1
 popd
 
 set PYARROW_TEST_PARQUET=ON
